@@ -17,7 +17,7 @@
       "entrypoint": "app.main:app",
       "functions": {
         "**": {
-          "excludeFiles": "{frontend/**,docs/**,FIPP_2.0_LinkedIn_Showcase/**,FIPP_2.0_Presentation_Assets/**,smart-campus-facility-prediction/assets/**,smart-campus-facility-prediction/tests/**,smart-campus-facility-prediction/data/backups/**,tests/**,venv_backend/**,*.pdf,*.pptx,*.mp4}"
+          "excludeFiles": "{frontend/**,docs/**,FIPP_2.0_*/**,smart-campus-facility-prediction/assets/**,smart-campus-facility-prediction/tests/**,smart-campus-facility-prediction/data/backups/**,tests/**,venv_backend/**,*.pdf,*.pptx,*.mp4}"
         }
       }
     }
