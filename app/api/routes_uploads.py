@@ -1,17 +1,18 @@
 """
 FIPP 2.0 — Secure File Upload API Routes.
-Validates uploaded photo attachments against binary magic bytes (PNG/JPEG),
+Validates uploaded complaint attachments against binary magic bytes (PNG/JPEG),
 Pillow raster corruption checks, 10MB size limit, and path traversal vulnerabilities.
+Serves stored attachments after strict authentication and student ownership verification.
 """
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 
 from app.api.deps import get_current_user
-from app.core.config import UPLOAD_DIR
+from app.core.config import UPLOAD_DIR as _DEFAULT_UPLOAD_DIR
 from app.services.complaint_service import complaint_service
 from app.services.upload_service import upload_service
 
+UPLOAD_DIR = _DEFAULT_UPLOAD_DIR
 router = APIRouter(prefix="/api/uploads", tags=["Uploads"])
 
 
@@ -26,7 +27,6 @@ async def upload_complaint_photo(
     """
     content = await file.read()
 
-    # 1. Validate magic bytes and image integrity
     is_valid, error_msg = upload_service.validate_image_bytes(content)
     if not is_valid:
         raise HTTPException(
@@ -34,8 +34,18 @@ async def upload_complaint_photo(
             detail=error_msg or "Uploaded file failed security validation.",
         )
 
-    # 2. Persist with randomized safe filename
-    filename, sha256_hash, file_path = upload_service.save_file(content, file.filename or "attachment.jpg")
+    override_dir = UPLOAD_DIR if UPLOAD_DIR != _DEFAULT_UPLOAD_DIR else None
+    try:
+        filename, sha256_hash, _ = upload_service.save_file(
+            content,
+            file.filename or "attachment.jpg",
+            upload_dir=override_dir,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        )
 
     return {
         "success": True,
@@ -53,19 +63,17 @@ def get_uploaded_photo(
     current_user: dict = Depends(get_current_user),
 ):
     """
-    Retrieves an authenticated attachment file safely, preventing directory traversal
-    and enforcing student ownership isolation for non-admin callers.
+    Retrieves an authenticated attachment file safely from Vercel Blob or local disk,
+    preventing directory traversal and enforcing student ownership isolation.
     """
     safe_name = Path(filename).name
-    file_path = UPLOAD_DIR / safe_name
-
-    if not file_path.is_file() or not str(file_path.resolve()).startswith(str(UPLOAD_DIR.resolve())):
+    if not safe_name or safe_name != filename or ".." in safe_name:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Requested attachment does not exist.",
         )
 
-    # Enforce ownership boundary for student callers
+    # Enforce ownership boundary for student callers BEFORE reading attachment bytes
     if current_user.get("role") != "admin":
         records = complaint_service._load_records()
         matching = [r for r in records if r.get("photo_stored_filename") == safe_name]
@@ -82,6 +90,13 @@ def get_uploaded_photo(
                 detail="Access forbidden: Attachment is not linked to an accessible complaint record.",
             )
 
-    ext = safe_name.lower().split(".")[-1]
-    media_type = "image/png" if ext == "png" else "image/jpeg"
-    return FileResponse(file_path, media_type=media_type)
+    override_dir = UPLOAD_DIR if UPLOAD_DIR != _DEFAULT_UPLOAD_DIR else None
+    loaded = upload_service.get_file_bytes(safe_name, upload_dir=override_dir)
+    if loaded is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Requested attachment does not exist.",
+        )
+
+    raw_bytes, media_type = loaded
+    return Response(content=raw_bytes, media_type=media_type)

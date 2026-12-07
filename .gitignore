@@ -24,10 +24,20 @@ env/
 !**/data/synthetic/.gitkeep
 **/data/uploads/*
 !**/data/uploads/.gitkeep
+**/data/backups/*
+!**/data/backups/.gitkeep
+
+# Local environment secrets & Vercel CLI link metadata
+.vercel/
+.env
+.env.*
+!.env.example
 
 # Trained Model Artifacts
 **/models/*
 !**/models/.gitkeep
+!app/models/
+!app/models/*.py
 *.joblib
 *.pkl
 

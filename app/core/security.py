@@ -32,6 +32,17 @@ from app.core.config import (
     SMART_CAMPUS_DIR,
     STUDENT_REGISTRY_FILE,
 )
+from app.services.storage_backend import (
+    ensure_persistent_writable_or_raise,
+    is_token_revoked_db,
+    load_admin_store_db,
+    load_students_db,
+    revoke_token_db,
+    save_admin_store_db,
+    save_students_db,
+    upsert_student_db,
+    use_database_backend,
+)
 
 _AUTH_LOCK = threading.RLock()
 _REVOKED_TOKENS_FILE = SMART_CAMPUS_DIR / "data" / "processed" / "revoked_tokens.json"
@@ -139,10 +150,15 @@ def _load_revoked_tokens() -> None:
 
 
 def revoke_token(token: str) -> None:
-    """Revokes a JWT token upon logout and persists revocation atomically to disk."""
+    """Revokes a JWT token upon logout and persists revocation atomically."""
     if not token:
         return
     with _AUTH_LOCK:
+        _REVOKED_TOKENS.add(token)
+        if use_database_backend():
+            revoke_token_db(token)
+            return
+        ensure_persistent_writable_or_raise("token revocation")
         _load_revoked_tokens()
         _REVOKED_TOKENS.add(token)
         try:
@@ -151,14 +167,16 @@ def revoke_token(token: str) -> None:
             with open(temp_path, "w", encoding="utf-8") as f:
                 json.dump(list(_REVOKED_TOKENS), f)
             os.replace(temp_path, _REVOKED_TOKENS_FILE)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError("Failed to persist token revocation securely.") from exc
 
 
 def is_token_revoked(token: str) -> bool:
     """Checks whether a JWT token has been explicitly revoked."""
     if not token:
         return False
+    if use_database_backend():
+        return is_token_revoked_db(token)
     _load_revoked_tokens()
     return token in _REVOKED_TOKENS
 
@@ -173,6 +191,8 @@ def _get_admin_store_path() -> Path:
 
 
 def _load_admin_store() -> Dict[str, Any]:
+    if use_database_backend():
+        return load_admin_store_db()
     path = _get_admin_store_path()
     if path.is_file():
         try:
@@ -185,6 +205,10 @@ def _load_admin_store() -> Dict[str, Any]:
 
 
 def _save_admin_store(store: Dict[str, Any]) -> None:
+    if use_database_backend():
+        save_admin_store_db(store)
+        return
+    ensure_persistent_writable_or_raise("administrator account persistence")
     path = _get_admin_store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_suffix(".tmp")
@@ -488,6 +512,8 @@ def validate_student_name(student_name: Any) -> str:
 
 
 def _load_student_registry() -> List[Dict[str, Any]]:
+    if use_database_backend():
+        return load_students_db()
     path = _get_student_registry_path()
     if path.is_file():
         try:
@@ -500,6 +526,10 @@ def _load_student_registry() -> List[Dict[str, Any]]:
 
 
 def _save_student_registry(records: List[Dict[str, Any]]) -> None:
+    if use_database_backend():
+        save_students_db(records)
+        return
+    ensure_persistent_writable_or_raise("student registry persistence")
     path = _get_student_registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_suffix(".tmp")
@@ -579,7 +609,10 @@ def provision_student(
             "provisioned_by": provisioned_by,
         }
         records.append(entry)
-        _save_student_registry(records)
+        if use_database_backend():
+            upsert_student_db(entry)
+        else:
+            _save_student_registry(records)
         return entry
 
 
@@ -607,7 +640,10 @@ def update_student_enrollment(
                 if room_number is not None:
                     rec["room_number"] = room_number.strip() or None
                 rec["updated_at"] = datetime.now(timezone.utc).isoformat()
-                _save_student_registry(records)
+                if use_database_backend():
+                    upsert_student_db(rec)
+                else:
+                    _save_student_registry(records)
                 return rec
         raise ValueError(f"Student ID '{valid_id}' was not found in the student registry.")
 
@@ -657,7 +693,10 @@ def authenticate_or_register_student(student_name: str, student_id: str) -> Tupl
                         "Self-service identity overwrite is not permitted; please contact a Campus Administrator to request a name correction."
                     )
                 rec["last_login_at"] = now_iso
-                _save_student_registry(records)
+                if use_database_backend():
+                    upsert_student_db(rec)
+                else:
+                    _save_student_registry(records)
                 return _build_student_profile(rec), False
 
         new_entry = {
@@ -675,7 +714,10 @@ def authenticate_or_register_student(student_name: str, student_id: str) -> Tupl
             "provisioned_by": "self_registration",
         }
         records.append(new_entry)
-        _save_student_registry(records)
+        if use_database_backend():
+            upsert_student_db(new_entry)
+        else:
+            _save_student_registry(records)
         return _build_student_profile(new_entry), True
 
 

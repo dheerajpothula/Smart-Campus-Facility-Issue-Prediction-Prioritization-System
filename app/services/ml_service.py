@@ -14,6 +14,11 @@ from app.ml.priority_engine import priority_engine, active_priority_weights
 from app.ml.shap_explainer import shap_explainer
 from app.ml.predictive_engine import predictive_engine
 from app.models.data_models import PriorityWeights as PydanticPriorityWeights
+from app.services.storage_backend import (
+    get_app_setting_db,
+    set_app_setting_db,
+    use_database_backend,
+)
 
 
 class MLService:
@@ -108,10 +113,19 @@ class MLService:
         }
 
     def get_priority_weights(self) -> PydanticPriorityWeights:
+        if use_database_backend():
+            stored = get_app_setting_db("mcpi_weights")
+            if isinstance(stored, dict):
+                try:
+                    return PydanticPriorityWeights(**stored)
+                except Exception:
+                    pass
         return self.active_weights
 
     def update_priority_weights(self, weights: PydanticPriorityWeights) -> PydanticPriorityWeights:
         self.active_weights = weights.normalize()
+        if use_database_backend():
+            set_app_setting_db("mcpi_weights", self.active_weights.model_dump())
         return self.active_weights
 
 

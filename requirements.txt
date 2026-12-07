@@ -13,6 +13,8 @@ pydantic>=2.8.0
 PyJWT>=2.8.0
 Pillow>=10.0.0
 SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.9
+vercel-blob>=0.6.2
 python-multipart>=0.0.9
 python-dateutil>=2.9.0
 

@@ -13,9 +13,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union, Set
 
-from app.core.config import PRIMARY_JSON_DATA_FILE
+from app.core.config import PRIMARY_JSON_DATA_FILE, is_vercel_runtime
 from app.models.data_models import StudentComplaintCreate, PriorityWeights
 from app.services.location_service import location_service
+from app.services.storage_backend import (
+    create_complaint_db,
+    ensure_persistent_writable_or_raise,
+    get_complaint_by_id_db,
+    load_complaints_db,
+    mutate_complaint_db,
+    save_complaints_db,
+    use_database_backend,
+)
 
 # Ensure smart-campus-facility-prediction is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -93,10 +102,20 @@ class ComplaintService:
 
     def __init__(self, data_file: Path = PRIMARY_JSON_DATA_FILE):
         self.data_file = Path(data_file).resolve()
-        self.data_file.parent.mkdir(parents=True, exist_ok=True)
+        if not is_vercel_runtime():
+            try:
+                self.data_file.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _use_db() -> bool:
+        return use_database_backend()
 
     def _load_records(self) -> List[Dict[str, Any]]:
-        """Loads records from the atomic JSON store safely under lock."""
+        """Loads records from persistent PostgreSQL DB (if configured) or atomic JSON store."""
+        if self._use_db():
+            return load_complaints_db()
         with _SERVICE_LOCK:
             if self.data_file.is_file():
                 try:
@@ -109,8 +128,13 @@ class ComplaintService:
             return []
 
     def _save_records(self, records: List[Dict[str, Any]]) -> None:
-        """Persists records atomically using temporary file replacement under lock; fails loudly on write error."""
+        """Persists records atomically to DB (if configured) or JSON file; fails loudly on write error."""
+        if self._use_db():
+            save_complaints_db(records)
+            return
+        ensure_persistent_writable_or_raise("complaint persistence")
         with _SERVICE_LOCK:
+            self.data_file.parent.mkdir(parents=True, exist_ok=True)
             temp_path = self.data_file.with_suffix(".tmp")
             try:
                 with open(temp_path, "w", encoding="utf-8") as f:
@@ -256,8 +280,7 @@ class ComplaintService:
         resolved_floor_id = str(validated_floor["floor_id"]) if validated_floor else None
         resolved_floor_label = str(validated_floor["floor_label"]) if validated_floor else None
 
-        with _SERVICE_LOCK:
-            records = self._load_records()
+        def _build_new_ticket(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             if data.photo_stored_filename:
                 owner_conflict = any(
                     r.get("photo_stored_filename") == data.photo_stored_filename
@@ -311,7 +334,7 @@ class ComplaintService:
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
             audit_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
 
-            new_ticket: Dict[str, Any] = {
+            return {
                 "complaint_id": token,
                 "student_id": student_id,
                 "student_name": student_name,
@@ -368,6 +391,12 @@ class ComplaintService:
                 "feedback": None,
             }
 
+        if self._use_db():
+            return create_complaint_db(_build_new_ticket)
+
+        with _SERVICE_LOCK:
+            records = self._load_records()
+            new_ticket = _build_new_ticket(records)
             records.insert(0, new_ticket)
             self._save_records(records)
             return new_ticket
@@ -453,6 +482,8 @@ class ComplaintService:
 
     def get_by_id(self, complaint_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves a single complaint by token."""
+        if self._use_db():
+            return get_complaint_by_id_db(complaint_id)
         records = self._load_records()
         for r in records:
             if r.get("complaint_id") == complaint_id:
@@ -470,43 +501,50 @@ class ComplaintService:
         squad_assigned: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Updates status, assignment, remarks, and appends to audit history."""
+        def _apply_status(r: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+            old_status = r.get("status", "Submitted")
+            if old_status == "Withdrawn":
+                raise ValueError("Cannot update status of a terminal 'Withdrawn' complaint.")
+            if old_status == "Resolved" and new_status != "Resolved":
+                raise ValueError("Resolved complaints must be reopened via the reopen workflow.")
+            r["status"] = new_status
+            if remarks:
+                r["action_taken"] = remarks
+                if new_status == "Resolved":
+                    r["closing_remarks"] = remarks
+            if allotted_person is not None:
+                r["allotted_person"] = None if allotted_person in ["Unassigned", "None", ""] else allotted_person
+            if squad_assigned is not None:
+                r["department"] = None if squad_assigned in ["Unassigned", "None", ""] else squad_assigned
+
+            now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
+            admin_label = f"{admin_title or 'Administrator'} ({admin_id or 'Admin Desk'})"
+            remarks_list = r.setdefault("remarks_history", [])
+            remarks_list.insert(0, {
+                "remarks": f"Status updated to '{new_status}'. {remarks or ''}".strip(),
+                "update_date": now_str,
+                "name": admin_label,
+                "previous_status": old_status,
+                "new_status": new_status,
+                "supporting_document": "None",
+            })
+
+            if new_status == "Resolved":
+                r["resolved_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                r["resolved_by"] = admin_id or "Administrator"
+            return r, r
+
+        if self._use_db():
+            updated, _ = mutate_complaint_db(complaint_id, _apply_status)
+            return updated
+
         with _SERVICE_LOCK:
             records = self._load_records()
             for r in records:
                 if r.get("complaint_id") == complaint_id:
-                    old_status = r.get("status", "Submitted")
-                    if old_status == "Withdrawn":
-                        raise ValueError("Cannot update status of a terminal 'Withdrawn' complaint.")
-                    if old_status == "Resolved" and new_status != "Resolved":
-                        raise ValueError("Resolved complaints must be reopened via the reopen workflow.")
-                    r["status"] = new_status
-                    if remarks:
-                        r["action_taken"] = remarks
-                        if new_status == "Resolved":
-                            r["closing_remarks"] = remarks
-                    if allotted_person is not None:
-                        r["allotted_person"] = None if allotted_person in ["Unassigned", "None", ""] else allotted_person
-                    if squad_assigned is not None:
-                        r["department"] = None if squad_assigned in ["Unassigned", "None", ""] else squad_assigned
-
-                    now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
-                    admin_label = f"{admin_title or 'Administrator'} ({admin_id or 'Admin Desk'})"
-                    remarks_list = r.setdefault("remarks_history", [])
-                    remarks_list.insert(0, {
-                        "remarks": f"Status updated to '{new_status}'. {remarks or ''}".strip(),
-                        "update_date": now_str,
-                        "name": admin_label,
-                        "previous_status": old_status,
-                        "new_status": new_status,
-                        "supporting_document": "None",
-                    })
-
-                    if new_status == "Resolved":
-                        r["resolved_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        r["resolved_by"] = admin_id or "Administrator"
-
+                    updated, _ = _apply_status(r)
                     self._save_records(records)
-                    return r
+                    return updated
             return None
 
     def reopen_complaint(
@@ -517,93 +555,118 @@ class ComplaintService:
         admin_title: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Reopens a resolved complaint, transitioning to 'Under Review' and preserving history."""
+        def _apply_reopen(r: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+            old_status = r.get("status")
+            if old_status != "Resolved":
+                raise ValueError(f"Only complaints with 'Resolved' status can be reopened (current status: '{old_status}').")
+            r["status"] = "Under Review"
+            r["is_reopened"] = True
+            r["reopened_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            if "resolved_at" in r and "original_resolved_at" not in r:
+                r["original_resolved_at"] = r["resolved_at"]
+            if "resolved_by" in r and "original_resolved_by" not in r:
+                r["original_resolved_by"] = r["resolved_by"]
+            if "closing_remarks" in r and "previous_closing_remarks" not in r:
+                r["previous_closing_remarks"] = r["closing_remarks"]
+
+            now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
+            admin_label = f"{admin_title or 'Administrator'} ({admin_id or 'Admin Desk'})"
+            remarks_list = r.setdefault("remarks_history", [])
+            remarks_list.insert(0, {
+                "remarks": f"Ticket Reopened: {remarks.strip()}",
+                "update_date": now_str,
+                "name": admin_label,
+                "previous_status": old_status,
+                "new_status": "Under Review",
+                "supporting_document": "None",
+            })
+            return r, r
+
+        if self._use_db():
+            updated, _ = mutate_complaint_db(complaint_id, _apply_reopen)
+            return updated
+
         with _SERVICE_LOCK:
             records = self._load_records()
             for r in records:
                 if r.get("complaint_id") == complaint_id:
-                    old_status = r.get("status")
-                    if old_status != "Resolved":
-                        raise ValueError(f"Only complaints with 'Resolved' status can be reopened (current status: '{old_status}').")
-                    r["status"] = "Under Review"
-                    r["is_reopened"] = True
-                    r["reopened_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-                    if "resolved_at" in r and "original_resolved_at" not in r:
-                        r["original_resolved_at"] = r["resolved_at"]
-                    if "resolved_by" in r and "original_resolved_by" not in r:
-                        r["original_resolved_by"] = r["resolved_by"]
-                    if "closing_remarks" in r and "previous_closing_remarks" not in r:
-                        r["previous_closing_remarks"] = r["closing_remarks"]
-
-                    now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
-                    admin_label = f"{admin_title or 'Administrator'} ({admin_id or 'Admin Desk'})"
-                    remarks_list = r.setdefault("remarks_history", [])
-                    remarks_list.insert(0, {
-                        "remarks": f"Ticket Reopened: {remarks.strip()}",
-                        "update_date": now_str,
-                        "name": admin_label,
-                        "previous_status": old_status,
-                        "new_status": "Under Review",
-                        "supporting_document": "None",
-                    })
-
+                    updated, _ = _apply_reopen(r)
                     self._save_records(records)
-                    return r
+                    return updated
             return None
 
     def withdraw_complaint(self, complaint_id: str, student_id: str, reason: Optional[str] = None) -> bool:
         """Allows a student to withdraw an open query."""
+        def _apply_withdraw(r: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+            if r.get("student_id") != student_id:
+                return None, False
+            if r.get("status") in ["Resolved", "Withdrawn"]:
+                return None, False
+
+            old_status = r.get("status")
+            r["status"] = "Withdrawn"
+            r["withdrawn_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            r["withdrawal_reason"] = reason or "Withdrawn by student."
+
+            now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
+            remarks_list = r.setdefault("remarks_history", [])
+            remarks_list.insert(0, {
+                "remarks": f"Query Withdrawn by Student: {reason or 'No reason provided'}",
+                "update_date": now_str,
+                "name": f"Student ({student_id})",
+                "previous_status": old_status,
+                "new_status": "Withdrawn",
+                "supporting_document": "None",
+            })
+            return r, True
+
+        if self._use_db():
+            _, ok = mutate_complaint_db(complaint_id, _apply_withdraw)
+            return bool(ok)
+
         with _SERVICE_LOCK:
             records = self._load_records()
             for r in records:
                 if r.get("complaint_id") == complaint_id:
-                    if r.get("student_id") != student_id:
-                        return False
-                    if r.get("status") in ["Resolved", "Withdrawn"]:
-                        return False
-
-                    old_status = r.get("status")
-                    r["status"] = "Withdrawn"
-                    r["withdrawn_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    r["withdrawal_reason"] = reason or "Withdrawn by student."
-
-                    now_str = datetime.now().strftime("%m/%d/%Y %I:%M:%S %p")
-                    remarks_list = r.setdefault("remarks_history", [])
-                    remarks_list.insert(0, {
-                        "remarks": f"Query Withdrawn by Student: {reason or 'No reason provided'}",
-                        "update_date": now_str,
-                        "name": f"Student ({student_id})",
-                        "previous_status": old_status,
-                        "new_status": "Withdrawn",
-                        "supporting_document": "None",
-                    })
-
-                    self._save_records(records)
-                    return True
+                    updated, ok = _apply_withdraw(r)
+                    if ok and updated is not None:
+                        self._save_records(records)
+                        return True
+                    return False
             return False
 
     def submit_feedback(self, complaint_id: str, student_id: str, rating: int, comments: Optional[str] = None) -> bool:
         """Stores student 5-star resolution feedback."""
+        def _apply_feedback(r: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+            if r.get("student_id") != student_id:
+                return None, False
+            if r.get("status") != "Resolved":
+                return None, False
+
+            star_labels = {5: "Excellent", 4: "Good", 3: "Average", 2: "Below Average", 1: "Poor"}
+            r["feedback"] = {
+                "rating": rating,
+                "rating_label": star_labels.get(rating, "Average"),
+                "comments": comments or "",
+                "submitted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "student_id": student_id,
+            }
+            return r, True
+
+        if self._use_db():
+            _, ok = mutate_complaint_db(complaint_id, _apply_feedback)
+            return bool(ok)
+
         with _SERVICE_LOCK:
             records = self._load_records()
             for r in records:
                 if r.get("complaint_id") == complaint_id:
-                    if r.get("student_id") != student_id:
-                        return False
-                    if r.get("status") != "Resolved":
-                        return False
-
-                    star_labels = {5: "Excellent", 4: "Good", 3: "Average", 2: "Below Average", 1: "Poor"}
-                    r["feedback"] = {
-                        "rating": rating,
-                        "rating_label": star_labels.get(rating, "Average"),
-                        "comments": comments or "",
-                        "submitted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "student_id": student_id,
-                    }
-
-                    self._save_records(records)
-                    return True
+                    updated, ok = _apply_feedback(r)
+                    if ok and updated is not None:
+                        self._save_records(records)
+                        return True
+                    return False
             return False
 
     def get_kpis(self) -> Dict[str, Any]:

@@ -18,7 +18,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-from app.core.config import CORS_ORIGINS, PRIMARY_JSON_DATA_FILE
+from app.core.config import (
+    CORS_ORIGINS,
+    PRIMARY_JSON_DATA_FILE,
+    get_database_url,
+    has_blob_storage,
+    is_vercel_runtime,
+)
 from app.api.routes_auth import router as auth_router
 from app.api.routes_taxonomy import router as taxonomy_router
 from app.api.routes_student import router as student_router
@@ -81,23 +87,49 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 @app.get("/health", tags=["Health"])
 def health_check():
     """Health check endpoint providing service status, version, and datastore integrity."""
-    records = complaint_service._load_records()
-    caps = intelligence_service.inspect_ml_capabilities()
+    db_url = get_database_url()
+    vercel_env = is_vercel_runtime()
+    if db_url:
+        db_type = "postgresql" if "postgres" in db_url else "sqlite"
+        try:
+            records = complaint_service._load_records()
+            db_status = "connected"
+            record_count = len(records)
+        except Exception:
+            db_status = "error"
+            record_count = 0
+    elif vercel_env:
+        db_type = "unconfigured"
+        db_status = "unconfigured"
+        record_count = 0
+    else:
+        db_type = "json"
+        records = complaint_service._load_records()
+        db_status = "connected" if PRIMARY_JSON_DATA_FILE.is_file() else "missing"
+        record_count = len(records)
+
+    blob_status = (
+        "vercel_blob"
+        if has_blob_storage()
+        else ("unconfigured" if vercel_env else "local")
+    )
+
     return {
-        "status": "healthy",
+        "status": "healthy" if db_status in {"connected", "missing"} else "degraded",
         "service": "fipp-backend-api",
         "version": "2.0.0",
         "timestamp": datetime.now().isoformat(),
         "datastore": {
-            "type": "json",
-            "status": "connected" if PRIMARY_JSON_DATA_FILE.is_file() else "missing",
-            "record_count": len(records),
+            "type": db_type,
+            "status": db_status,
+            "record_count": record_count,
+            "blob_storage": blob_status,
         },
         "ml_services": {
             "mcpi_engine": "active",
             "nlp_classifier": "auxiliary_baseline",
             "severity_model": "auxiliary_baseline",
-            "shap_explainer": caps["shap_explainability"]["status"],
+            "shap_explainer": (caps := intelligence_service.inspect_ml_capabilities())["shap_explainability"]["status"],
             "model_artifacts": "present" if caps["shap_explainability"]["model_artifact_present"] else "missing",
         },
     }
@@ -217,11 +249,15 @@ def reset_dataset_default(admin: Dict[str, Any] = Depends(require_admin)):
 # STATIC FILES AND ROOT MOUNT
 # ============================================================================
 
-os.makedirs(STATIC_DIR, exist_ok=True)
-os.makedirs(os.path.join(STATIC_DIR, "css"), exist_ok=True)
-os.makedirs(os.path.join(STATIC_DIR, "js"), exist_ok=True)
+if not is_vercel_runtime():
+    for _p in (STATIC_DIR, os.path.join(STATIC_DIR, "css"), os.path.join(STATIC_DIR, "js")):
+        try:
+            os.makedirs(_p, exist_ok=True)
+        except OSError:
+            pass
 
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if os.path.isdir(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")

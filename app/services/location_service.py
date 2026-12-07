@@ -17,6 +17,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import CAMPUS_BLOCKS_OVERRIDE_FILE, CAMPUS_BLOCKS_SEED_FILE
+from app.services.storage_backend import (
+    ensure_persistent_writable_or_raise,
+    load_blocks_db,
+    save_blocks_db,
+    use_database_backend,
+)
 
 _LOCATION_LOCK = threading.RLock()
 
@@ -30,13 +36,25 @@ class LocationService:
         return Path(env_override) if env_override else CAMPUS_BLOCKS_OVERRIDE_FILE
 
     def load_blocks(self) -> List[Dict[str, Any]]:
-        """Loads active block & floor reference list (admin override if present, else neutral seed)."""
+        """Loads active block & floor reference list (persistent override if present, else neutral seed)."""
         with _LOCATION_LOCK:
-            override_path = self._override_path()
-            source_path = override_path if override_path.is_file() else CAMPUS_BLOCKS_SEED_FILE
-            if source_path.is_file():
+            if use_database_backend():
+                db_blocks = load_blocks_db()
+                if db_blocks is not None:
+                    return copy.deepcopy(db_blocks)
+            else:
+                override_path = self._override_path()
+                if override_path.is_file():
+                    try:
+                        data = json.loads(override_path.read_text(encoding="utf-8"))
+                        if isinstance(data, list):
+                            return copy.deepcopy(data)
+                    except Exception:
+                        pass
+
+            if CAMPUS_BLOCKS_SEED_FILE.is_file():
                 try:
-                    data = json.loads(source_path.read_text(encoding="utf-8"))
+                    data = json.loads(CAMPUS_BLOCKS_SEED_FILE.read_text(encoding="utf-8"))
                     if isinstance(data, list):
                         return copy.deepcopy(data)
                 except Exception:
@@ -44,6 +62,10 @@ class LocationService:
             return []
 
     def _save_blocks(self, blocks: List[Dict[str, Any]]) -> None:
+        if use_database_backend():
+            save_blocks_db(blocks)
+            return
+        ensure_persistent_writable_or_raise("campus block reference persistence")
         override_path = self._override_path()
         override_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = override_path.with_suffix(".tmp")

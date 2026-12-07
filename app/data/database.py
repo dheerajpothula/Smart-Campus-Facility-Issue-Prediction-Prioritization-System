@@ -395,9 +395,12 @@ class CampusDatabase:
                 "missing_columns": missing
             }
 
-        # Process and save
+        # Process and save (read-only filesystems like Vercel retain updated active DataFrame in memory)
         processed = self._process_dataframe(new_df)
-        processed.to_csv(CSV_PATH, index=False)
+        try:
+            processed.to_csv(CSV_PATH, index=False)
+        except OSError:
+            pass
         self._df = processed
         self._records = self._df.to_dict(orient="records")
 
@@ -416,8 +419,11 @@ class CampusDatabase:
     def reset_to_default_dataset(self) -> Dict[str, Any]:
         """Restores the original 5,500 record dataset."""
         self.load_dataset(DEFAULT_CSV_PATH)
-        # Save back to CSV_PATH
-        self._df.to_csv(CSV_PATH, index=False)
+        # Save back to CSV_PATH when writable
+        try:
+            self._df.to_csv(CSV_PATH, index=False)
+        except OSError:
+            pass
         return {"success": True, "message": "Dataset successfully restored to default 5,500 historical records."}
 
 campus_db = CampusDatabase()
