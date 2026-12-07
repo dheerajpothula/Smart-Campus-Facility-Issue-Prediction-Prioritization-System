@@ -8,6 +8,8 @@
 [![scikit-learn](https://img.shields.io/badge/scikit--learn-TF--IDF%20%2B%20NB-F7931E?logo=scikit-learn&logoColor=white)](https://scikit-learn.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+**Live Demo:** [https://smart-campus-facility-issue-predict.vercel.app](https://smart-campus-facility-issue-predict.vercel.app)
+
 **FIPP 2.0** is a full-stack campus facility operations and maintenance triage platform designed to connect student facility requests with campus engineering squads through structured taxonomy classification, deterministic multi-criteria priority scoring, strict role-based isolation, and auditable resolution workflows.
 
 ---
