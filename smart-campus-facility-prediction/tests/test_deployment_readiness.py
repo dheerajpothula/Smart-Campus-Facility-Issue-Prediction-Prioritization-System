@@ -41,10 +41,9 @@ os.environ["FIPP_DATA_FILE"] = str(_TEST_DATA_FILE)
 os.environ["FIPP_BACKUP_DIR"] = str(_TEST_BACKUP_DIR)
 os.environ["FIPP_AUTH_SALT"] = "fipp_test_production_salt_2026"
 
-import streamlit as st
-
 import src.auth.admin_auth as admin_auth
 import src.data.complaints_store as complaints_store
+st = complaints_store.st
 from scripts.backup_database import create_database_backup, calculate_sha256
 from scripts.restore_database import restore_database
 from scripts.verify_database_integrity import verify_database_integrity

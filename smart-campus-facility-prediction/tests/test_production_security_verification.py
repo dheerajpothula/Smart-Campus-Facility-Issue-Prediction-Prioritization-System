@@ -162,27 +162,6 @@ class TestProductionSecurityVerification(unittest.TestCase):
         self.assertEqual(meta["original_filename"], "broken_pipe.png")
         self.assertEqual(len(meta["sha256"]), 64)
 
-    # --------------------------------------------------------------------------
-    # 3. PRODUCTION DEPLOYMENT CONFIGURATION AUDIT
-    # --------------------------------------------------------------------------
-    def test_10_streamlit_config_binds_to_loopback(self):
-        """Verifies Streamlit config binds strictly to 127.0.0.1 (not 0.0.0.0)."""
-        config_path = Path(__file__).resolve().parent.parent / ".streamlit" / "config.toml"
-        self.assertTrue(config_path.is_file(), "config.toml must exist")
-        content = config_path.read_text(encoding="utf-8")
-        self.assertIn('address = "127.0.0.1"', content)
-        self.assertNotIn('address = "0.0.0.0"', content)
-        self.assertIn("enableXsrfProtection = true", content)
-
-    def test_11_env_example_documents_600k_iterations_and_loopback(self):
-        """.env.example documents 600,000 iterations and 127.0.0.1 address."""
-        env_example_path = Path(__file__).resolve().parent.parent / ".env.example"
-        self.assertTrue(env_example_path.is_file())
-        content = env_example_path.read_text(encoding="utf-8")
-        self.assertIn("FIPP_HASH_ITERATIONS=600000", content)
-        self.assertIn("STREAMLIT_SERVER_ADDRESS=127.0.0.1", content)
-        self.assertNotIn("100000", content)
-
 
 if __name__ == "__main__":
     unittest.main()

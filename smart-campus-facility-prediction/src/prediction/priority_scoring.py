@@ -4,7 +4,13 @@ Computes objective priority scores and SHAP-style feature attributions for campu
 """
 from dataclasses import dataclass
 from typing import Any
-import streamlit as st
+
+try:
+    import streamlit as st
+except ImportError:
+    st = None  # type: ignore[assignment]
+
+_ACTIVE_WEIGHTS: "PriorityWeights | None" = None
 
 
 @dataclass
@@ -40,21 +46,32 @@ class PriorityWeights:
 
 
 def get_current_weights() -> PriorityWeights:
-    """Retrieves the active priority weights from session state or initializes default."""
-    if "priority_weights" not in st.session_state:
-        st.session_state["priority_weights"] = PriorityWeights()
-    return st.session_state["priority_weights"]
+    """Retrieves the active priority weights from session state or pure-Python fallback."""
+    global _ACTIVE_WEIGHTS
+    if st is not None and hasattr(st, "session_state"):
+        if "priority_weights" not in st.session_state:
+            st.session_state["priority_weights"] = PriorityWeights()
+        return st.session_state["priority_weights"]
+    if _ACTIVE_WEIGHTS is None:
+        _ACTIVE_WEIGHTS = PriorityWeights()
+    return _ACTIVE_WEIGHTS
 
 
 def update_weights(weights: PriorityWeights) -> None:
-    """Saves updated priority weights to session state."""
-    st.session_state["priority_weights"] = weights
+    """Saves updated priority weights to session state or pure-Python fallback."""
+    global _ACTIVE_WEIGHTS
+    _ACTIVE_WEIGHTS = weights
+    if st is not None and hasattr(st, "session_state"):
+        st.session_state["priority_weights"] = weights
 
 
 def reset_weights_to_default() -> PriorityWeights:
     """Resets weights to standard defaults."""
+    global _ACTIVE_WEIGHTS
     default_w = PriorityWeights(0.35, 0.25, 0.25, 0.15)
-    st.session_state["priority_weights"] = default_w
+    _ACTIVE_WEIGHTS = default_w
+    if st is not None and hasattr(st, "session_state"):
+        st.session_state["priority_weights"] = default_w
     return default_w
 
 

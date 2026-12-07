@@ -11,6 +11,7 @@ import io
 import json
 import secrets
 import shutil
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ from app.api.routes_student import router as student_router
 from app.api.routes_taxonomy import router as taxonomy_router
 from app.api.routes_uploads import router as uploads_router
 from app.bootstrap_admin import main as bootstrap_cli_main
-from app.core.config import CAMPUS_BLOCKS_SEED_FILE, PRIMARY_JSON_DATA_FILE
+from app.core.config import CAMPUS_BLOCKS_SEED_FILE
 from app.core.security import (
     bootstrap_initial_admin,
     get_student_record,
@@ -50,10 +51,95 @@ def _build_hotfix_test_app() -> FastAPI:
     return test_app
 
 
+def _build_preexisting_seed_records() -> list[dict]:
+    """Builds 10 deterministic pre-existing baseline records (CMP-2026-001..010) for isolated testing."""
+    now = datetime.now()
+    statuses = [
+        "In Progress",
+        "Assigned",
+        "Under Review",
+        "In Progress",
+        "Under Review",
+        "Resolved",
+        "Resolved",
+        "Submitted",
+        "Under Review",
+        "Withdrawn",
+    ]
+    severities = [
+        "Critical",
+        "Critical",
+        "High",
+        "High",
+        "Medium",
+        "Medium",
+        "Low",
+        "High",
+        "Medium",
+        "Medium",
+    ]
+    categories = [
+        "Plumbing",
+        "Air Conditioner",
+        "Electricity",
+        "Electricity",
+        "Carpentry",
+        "Water Cooler/Drinking water(Plumbing Issue)",
+        "Carpentry",
+        "Electricity",
+        "Carpentry",
+        "Plumbing",
+    ]
+    buildings = [
+        "Boys Hostel 1",
+        "Block 3",
+        "Block 55",
+        "Block 57",
+        "Block 27",
+        "Library",
+        "University Centre",
+        "Boys Hostel 1",
+        "Boys Hostel 1",
+        "Girls Hostel 1",
+    ]
+    records = []
+    for idx in range(1, 11):
+        cid = f"CMP-2026-{idx:03d}"
+        status = statuses[idx - 1]
+        rec = {
+            "complaint_id": cid,
+            "student_id": None,
+            "student_name": None,
+            "category_type": "Maintenance / Electrical Complaints",
+            "message_type": "Grievance",
+            "category": categories[idx - 1],
+            "facility_type": categories[idx - 1],
+            "building": buildings[idx - 1],
+            "location": f"{buildings[idx - 1]} - Area {idx}",
+            "title": f"Pre-existing Campus Facility Ticket {cid}",
+            "description": f"Deterministic baseline test record {cid} for isolation verification.",
+            "severity": severities[idx - 1],
+            "location_type": "Lecture Hall",
+            "recurrence_risk": 0.35,
+            "impact_scale": 0.50,
+            "status": status,
+            "date_reported": (now - timedelta(days=11 - idx)).strftime("%Y-%m-%d %H:%M"),
+            "estimated_resolution": (now + timedelta(days=2)).strftime("%Y-%m-%d"),
+            "remarks_history": [],
+        }
+        if status == "Resolved":
+            rec["resolved_at"] = (now - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+            rec["resolved_by"] = "fipp.admin"
+            rec["closing_remarks"] = f"Resolved baseline ticket {cid}."
+        records.append(rec)
+    return records
+
+
 @pytest.fixture
 def hotfix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     data_file = tmp_path / "complaints.json"
-    shutil.copy2(PRIMARY_JSON_DATA_FILE, data_file)
+    seed_records = _build_preexisting_seed_records()
+    data_file.write_text(json.dumps(seed_records, indent=2), encoding="utf-8")
 
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -82,6 +168,7 @@ def hotfix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return {
         "client": TestClient(_build_hotfix_test_app()),
         "data_file": data_file,
+        "seed_records": seed_records,
         "upload_dir": upload_dir,
         "admin_store": admin_store,
         "student_registry": student_registry,
@@ -190,6 +277,7 @@ def test_08_09_10_11_12_13_16_student_activities_ownership_and_rate_limit(hotfix
     assert up_res.status_code == 200
     stored_photo = up_res.json()["stored_filename"]
 
+    future_availability_date = (date.today() + timedelta(days=2)).isoformat()
     base = {
         "student_id": "99999999",  # spoofed field in payload must never override verified identity
         "category_type": "Maintenance / Electrical Complaints",
@@ -205,7 +293,7 @@ def test_08_09_10_11_12_13_16_student_activities_ownership_and_rate_limit(hotfix
         "room_type": "Room No",
         "room_number": "204",
         "contact_number": "9876543210",
-        "availability_date": "2026-12-15",
+        "availability_date": future_availability_date,
         "time_slot": "10:00 AM - 12:00 PM",
         "description": "Electrical outlet sparking on Second Floor laboratory.",
         "declarations_accepted": True,
@@ -218,7 +306,7 @@ def test_08_09_10_11_12_13_16_student_activities_ownership_and_rate_limit(hotfix
     assert r_cmp.status_code == 200, r_cmp.text
     cmp_id = r_cmp.json()["token"]
     assert r_cmp.json()["complaint"]["student_id"] == "00001122"
-    assert r_cmp.json()["complaint"]["availability_date"] == "2026-12-15"
+    assert r_cmp.json()["complaint"]["availability_date"] == future_availability_date
 
     # 9. Query creation ("Enquiry") linked to student_id
     r_qry = client.post(
@@ -294,9 +382,13 @@ def test_08_09_10_11_12_13_16_student_activities_ownership_and_rate_limit(hotfix
     assert r_cmp_reloaded["feedback"]["rating"] == 5
 
     # 16. Pre-existing CMP-2026-001..010 records remain untouched inside the store
-    all_ids = {r["complaint_id"] for r in fresh_svc._load_records()}
+    reloaded_all = fresh_svc._load_records()
+    reloaded_by_id = {r["complaint_id"]: r for r in reloaded_all}
+    all_ids = set(reloaded_by_id.keys())
     for i in range(1, 11):
         assert f"CMP-2026-{i:03d}" in all_ids
+    for seed_rec in hotfix_env["seed_records"]:
+        assert reloaded_by_id[seed_rec["complaint_id"]] == seed_rec
 
     # 13. Auth rate limiter enforces HTTP 429 on rapid burst
     reset_rate_limiter()

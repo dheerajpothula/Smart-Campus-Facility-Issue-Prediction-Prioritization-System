@@ -13,7 +13,6 @@ Write-Host "`n==================================================================
 Write-Host "React Frontend:    http://127.0.0.1:5173" -ForegroundColor White
 Write-Host "FastAPI Backend:   http://127.0.0.1:8000" -ForegroundColor White
 Write-Host "API Swagger Docs:  http://127.0.0.1:8000/docs" -ForegroundColor White
-Write-Host "Legacy Streamlit:  http://127.0.0.1:8501 (via start_fipp_streamlit.bat)" -ForegroundColor Gray
 Write-Host "======================================================================" -ForegroundColor Cyan
 
 Start-Process "http://127.0.0.1:5173"

@@ -12,7 +12,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import io
@@ -60,7 +60,7 @@ def _valid_submission(**overrides) -> dict:
         "room_type": "Room No",
         "room_number": "204",
         "contact_number": "9876543210",
-        "availability_date": "2026-12-01",
+        "availability_date": (date.today() + timedelta(days=1)).isoformat(),
         "time_slot": "10:00 AM - 12:00 PM",
         "description": "Electrical outlet near podium emits sparks when load is connected.",
         "declarations_accepted": True,

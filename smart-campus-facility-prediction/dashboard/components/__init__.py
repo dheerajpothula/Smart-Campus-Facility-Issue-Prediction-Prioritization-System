@@ -1,3 +1,0 @@
-"""
-Reusable dashboard UI components.
-"""

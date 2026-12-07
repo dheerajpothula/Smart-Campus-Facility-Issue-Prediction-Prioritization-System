@@ -82,8 +82,6 @@ _default_cors_origins: List[str] = [
     "http://localhost:5173",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:5173",
-    "http://localhost:8501",
-    "http://127.0.0.1:8501",
 ]
 _env_cors = os.environ.get("FIPP_CORS_ORIGINS", "").strip()
 CORS_ORIGINS: List[str] = (

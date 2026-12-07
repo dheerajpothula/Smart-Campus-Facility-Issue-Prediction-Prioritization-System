@@ -10,7 +10,14 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 import pandas as pd
-import streamlit as st
+from types import SimpleNamespace
+
+try:
+    import streamlit as st
+    if not hasattr(st, "session_state"):
+        raise ImportError("streamlit stub lacks session_state")
+except Exception:
+    st = SimpleNamespace(session_state={})
 
 from src.prediction.priority_scoring import calculate_priority_score, get_current_weights
 
